@@ -87,6 +87,16 @@ pub struct Cli {
     #[arg(long)]
     pub no_color: bool,
 
+    /// Stream the model's reasoning to stderr as it arrives.
+    ///
+    /// By default reasoning is shown only when stderr is a terminal.
+    #[arg(long, conflicts_with = "no_reasoning")]
+    pub show_reasoning: bool,
+
+    /// Never stream reasoning, even when stderr is a terminal.
+    #[arg(long, conflicts_with = "show_reasoning")]
+    pub no_reasoning: bool,
+
     /// Use the offline mock provider instead of calling the API.
     #[arg(long)]
     pub mock: bool,

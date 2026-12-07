@@ -55,6 +55,9 @@ Run `cargo run -- --help` for the full flag list. Notable options:
   (default 300s, maximum 86400, `0` disables).
 - `--env-file` — explicit dotenv file (release builds).
 - `--no-color` — disable ANSI output; `NO_COLOR` is also honoured.
+- `--show-reasoning` / `--no-reasoning` — force reasoning traces on or off.
+  Reasoning is streamed to stderr by default only when stderr is a terminal;
+  stdout always carries just the final answer.
 - `--mock` — use the offline provider.
 
 Base URLs must be `https`, except for `http` on `localhost`, `127.0.0.1`, and
@@ -109,6 +112,7 @@ tests/               integration tests
 
 - API keys are held in `secrecy::SecretString` and redacted from `Debug` output.
 - `.env` is ignored by git; keep it at mode `600`.
+- Reasoning traces are written to stderr only; stdout carries just the answer.
 - Error response bodies are capped at 8 KiB; SSE lines/events and the total
   stream size are capped as well.
 - Successful responses must be `text/event-stream`; an explicit non-SSE type is

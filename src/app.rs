@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -88,12 +88,22 @@ impl AppError {
 
 pub async fn run(cli: Cli) -> Result<(), AppError> {
     let mut out = io::BufWriter::new(io::stdout());
-    run_with_writer(cli, &mut out).await
+    let mut err = io::BufWriter::new(io::stderr());
+    run_with_writers(cli, &mut out, &mut err).await
 }
 
 pub async fn run_with_writer<W: Write>(cli: Cli, out: &mut W) -> Result<(), AppError> {
     let config = Config::from_env();
     run_with_config(cli, config, out).await
+}
+
+pub async fn run_with_writers<W: Write, E: Write>(
+    cli: Cli,
+    out: &mut W,
+    err: &mut E,
+) -> Result<(), AppError> {
+    let config = Config::from_env();
+    run_with_config_writers(cli, config, out, err).await
 }
 
 /// Run the CLI against an explicit configuration instead of the process
@@ -102,6 +112,18 @@ pub async fn run_with_config<W: Write>(
     cli: Cli,
     config: Config,
     out: &mut W,
+) -> Result<(), AppError> {
+    let mut err = io::sink();
+    run_with_config_writers(cli, config, out, &mut err).await
+}
+
+/// Run the CLI with explicit stdout and stderr writers. Reasoning traces are
+/// written to `err`; `out` receives only the final answer.
+pub async fn run_with_config_writers<W: Write, E: Write>(
+    cli: Cli,
+    config: Config,
+    out: &mut W,
+    err: &mut E,
 ) -> Result<(), AppError> {
     let model = cli.model.clone().unwrap_or_else(|| config.model.clone());
     let base_url = cli.base_url.as_deref().unwrap_or(&config.base_url);
@@ -152,6 +174,8 @@ pub async fn run_with_config<W: Write>(
     if cli.timeout > MAX_TIMEOUT_SECS {
         return Err(AppError::TimeoutTooLarge(cli.timeout));
     }
+
+    let mut reasoning = ReasoningOutput::new(err, reasoning_enabled(&cli), reasoning_color(&cli));
 
     tracing::debug!(model = %model, mock = cli.mock, "starting provider stream");
 
@@ -229,6 +253,7 @@ pub async fn run_with_config<W: Write>(
                 break;
             }
             _ = &mut timeout => {
+                reasoning.finish();
                 let _ = flush(out);
                 return Err(AppError::Timeout { seconds: cli.timeout });
             }
@@ -239,6 +264,7 @@ pub async fn run_with_config<W: Write>(
 
                 match event? {
                     StreamEvent::TextDelta(text) => {
+                        reasoning.finish();
                         if reply.len().saturating_add(text.len()) > MAX_OUTPUT_BYTES {
                             return Err(AppError::OutputTooLarge {
                                 limit: MAX_OUTPUT_BYTES,
@@ -250,7 +276,7 @@ pub async fn run_with_config<W: Write>(
                         reply.push_str(&text);
                     }
                     StreamEvent::ReasoningDelta(text) => {
-                        tracing::debug!(chars = text.len(), "reasoning delta received");
+                        reasoning.push(&text);
                     }
                     StreamEvent::Refusal(text) => {
                         tracing::warn!(%text, "provider refused the request");
@@ -277,6 +303,8 @@ pub async fn run_with_config<W: Write>(
             }
         }
     }
+
+    reasoning.finish();
 
     if interrupted {
         let _ = writeln!(out);
@@ -333,5 +361,120 @@ fn flush<W: Write>(out: &mut W) -> Result<bool, AppError> {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(false),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether reasoning deltas should be shown. Explicit flags win; otherwise
+/// reasoning is shown only when stderr is an interactive terminal so piped
+/// output stays clean.
+fn reasoning_enabled(cli: &Cli) -> bool {
+    if cli.show_reasoning {
+        true
+    } else if cli.no_reasoning {
+        false
+    } else {
+        io::stderr().is_terminal()
+    }
+}
+
+fn reasoning_color(cli: &Cli) -> bool {
+    !cli.no_color && io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// Streams reasoning deltas to stderr without disturbing the answer on stdout.
+struct ReasoningOutput<'a, E: Write> {
+    err: &'a mut E,
+    enabled: bool,
+    color: bool,
+    open: bool,
+}
+
+impl<'a, E: Write> ReasoningOutput<'a, E> {
+    fn new(err: &'a mut E, enabled: bool, color: bool) -> Self {
+        Self {
+            err,
+            enabled,
+            color,
+            open: false,
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        if !self.enabled || text.is_empty() {
+            return;
+        }
+        if !self.open {
+            if self.color {
+                let _ = self.err.write_all(b"\x1b[2m");
+            }
+            let _ = self.err.write_all(b"[thinking] ");
+            self.open = true;
+        }
+        let _ = self.err.write_all(text.as_bytes());
+        let _ = self.err.flush();
+    }
+
+    fn finish(&mut self) {
+        if !self.open {
+            return;
+        }
+        if self.color {
+            let _ = self.err.write_all(b"\x1b[0m");
+        }
+        let _ = self.err.write_all(b"\n");
+        let _ = self.err.flush();
+        self.open = false;
+    }
+}
+
+impl<E: Write> Drop for ReasoningOutput<'_, E> {
+    fn drop(&mut self) {
+        if self.color && self.open {
+            let _ = self.err.write_all(b"\x1b[0m");
+            let _ = self.err.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(enabled: bool, color: bool, chunks: &[&str]) -> String {
+        let mut buffer = Vec::new();
+        {
+            let mut reasoning = ReasoningOutput::new(&mut buffer, enabled, color);
+            for chunk in chunks {
+                reasoning.push(chunk);
+            }
+            reasoning.finish();
+        }
+        String::from_utf8(buffer).unwrap()
+    }
+
+    #[test]
+    fn prefixes_reasoning_and_terminates_it_with_a_newline() {
+        assert_eq!(
+            render(true, false, &["think ", "more"]),
+            "[thinking] think more\n"
+        );
+    }
+
+    #[test]
+    fn stays_silent_when_disabled() {
+        assert_eq!(render(false, false, &["think"]), "");
+    }
+
+    #[test]
+    fn dims_reasoning_when_color_is_enabled() {
+        assert_eq!(
+            render(true, true, &["think"]),
+            "\x1b[2m[thinking] think\x1b[0m\n"
+        );
+    }
+
+    #[test]
+    fn emits_nothing_without_reasoning_deltas() {
+        assert_eq!(render(true, false, &[]), "");
     }
 }
