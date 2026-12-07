@@ -1,105 +1,85 @@
-mod cli;
-mod config;
-mod domain;
-mod provider;
+use std::io::IsTerminal;
+use std::process::ExitCode;
 
-use std::io::Write;
-
-use anyhow::{Context, Result};
 use clap::Parser;
-use futures_util::StreamExt;
 
-use cli::Cli;
-use config::Config;
-use domain::conversation::Conversation;
-use domain::message::{ContentBlock, Message};
-use provider::mock::MockProvider;
-use provider::openai::OpenAiProvider;
-use provider::{ChatRequest, Provider, StreamEvent};
+use josjis::app;
+use josjis::cli::Cli;
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
-
+async fn main() -> ExitCode {
     let cli = Cli::parse();
+    load_env(&cli);
+    init_tracing(cli.verbose, cli.no_color);
 
-    let default_filter = if cli.verbose { "debug" } else { "info" };
-    tracing_subscriber::fmt()
+    match app::run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+fn load_env(cli: &Cli) {
+    if let Some(path) = &cli.env_file {
+        warn_if_group_or_world_accessible(path);
+        if let Err(error) = dotenvy::from_filename(path) {
+            eprintln!(
+                "warning: failed to load env file {}: {error}",
+                path.display()
+            );
+        }
+        return;
+    }
+
+    // Only auto-load `.env` in development builds. In release, use
+    // `--env-file` or the process environment explicitly.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+
+    match dotenvy::dotenv() {
+        Ok(path) => warn_if_group_or_world_accessible(&path),
+        Err(error) if error.not_found() => {}
+        Err(error) => eprintln!("warning: failed to load .env: {error}"),
+    }
+}
+
+#[cfg(unix)]
+fn warn_if_group_or_world_accessible(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let mode = metadata.permissions().mode();
+        if mode & 0o077 != 0 {
+            eprintln!(
+                "warning: {} is accessible by other users (mode {:03o}); run `chmod 600 {}`",
+                path.display(),
+                mode & 0o777,
+                path.display()
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_group_or_world_accessible(_path: &std::path::Path) {}
+
+fn init_tracing(verbose: bool, no_color: bool) {
+    let default_filter = if verbose { "josjis=debug,info" } else { "info" };
+    let ansi =
+        !no_color && std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
         )
         .with_writer(std::io::stderr)
-        .init();
+        .with_ansi(ansi);
 
-    let config = Config::from_env();
-    let model = cli.model.clone().unwrap_or_else(|| config.model.clone());
-
-    let Some(prompt) = cli.prompt.clone() else {
-        print_summary(&config, &model, "(empty)");
-        return Ok(());
-    };
-
-    tracing::debug!(model = %model, mock = cli.mock, "starting provider stream");
-
-    let provider: Box<dyn Provider> = if cli.mock {
-        Box::new(MockProvider::new())
-    } else {
-        let api_key = config
-            .api_key
-            .clone()
-            .context("NVIDIA_API_KEY is not set (use --mock for an offline run)")?;
-        Box::new(OpenAiProvider::new(&config.base_url, api_key))
-    };
-
-    let mut conversation = Conversation::new();
-    conversation.push(Message::user(prompt));
-
-    let mut request = ChatRequest::new(model, conversation.clone());
-    if let Some(temperature) = cli.parameter {
-        request = request.with_temperature(temperature);
+    if let Err(error) = subscriber.try_init() {
+        eprintln!("warning: failed to initialize tracing: {error}");
     }
-
-    let mut stream = provider
-        .stream(request)
-        .await
-        .context("failed to start provider stream")?;
-
-    let mut reply = String::new();
-    while let Some(event) = stream.next().await {
-        match event? {
-            StreamEvent::TextDelta(text) => {
-                print!("{text}");
-                std::io::stdout().flush()?;
-                reply.push_str(&text);
-            }
-            StreamEvent::ToolCallDelta { index, name, .. } => {
-                tracing::debug!(index, ?name, "tool call delta received");
-            }
-            StreamEvent::Finished { reason } => {
-                tracing::debug!(%reason, "provider finished");
-            }
-        }
-    }
-    println!();
-
-    conversation.push(Message::assistant(vec![ContentBlock::text(reply)]));
-    tracing::debug!(messages = conversation.len(), "conversation updated");
-
-    Ok(())
-}
-
-fn print_summary(config: &Config, model: &str, prompt: &str) {
-    println!("Josjis - minimal CLI agent");
-    println!("prompt : {prompt}");
-    println!("model  : {model}");
-    println!("base   : {}", config.base_url);
-    println!(
-        "api key: {}",
-        if config.api_key.is_some() {
-            "yes"
-        } else {
-            "no"
-        }
-    );
 }

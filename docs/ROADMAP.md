@@ -1,7 +1,7 @@
 # ROADMAP — Building Mini-Goose from Scratch
 
 > Project: `josjis` (Cargo, edition 2024)
-> Architecture reference: [`docs/Findings.md`](./Findings.md) — analysis of the original Goose project
+> Architecture reference: [`docs/FINDING.md`](./FINDING.md) — analysis of the original Goose project
 > Working agreement: **you write the code, I guide, review, and debug.**
 
 ## How We Work
@@ -33,15 +33,22 @@ design without copying the whole codebase.
 | **8. CLI/TUI** | Interactive REPL, tool approval, streaming output | `ratatui`/`rustyline`, event loop, `tokio::select!` |
 | **9. Production** | Retries, compaction, permissions, keyring, multi-provider | Resilience, security, feature matrix, testing with `wiremock`/`insta` |
 
-## Current Starting Point
+## Current Status
 
-- `Cargo.toml`: edition 2024, no dependencies yet.
-- `src/main.rs`: hello world.
-- Next phase: **Phase 0 — Foundations**.
+Phases 0–2 are implemented:
 
-## Open Questions (answer before Phase 0)
+- Crate split into a library (`src/lib.rs`, `src/app.rs`) and a thin binary.
+- `Message`, `Conversation`, and `ContentBlock` domain models with snapshot tests.
+- `Provider` trait plus an OpenAI-compatible streaming provider, bounded SSE
+  decoder, retries with backoff, timeouts, and an offline mock provider.
+- Hardened CLI: validated configuration, explicit exit codes, Ctrl-C handling,
+  and broken-pipe-safe output.
 
-1. Rust level: beginner / intermediate / already comfortable with `async` & `trait`?
-2. End goal: CLI agent only, or all the way to a Goose-style TUI/desktop?
-3. First provider: OpenAI-compatible, Anthropic, or local Ollama?
-4. Do you already have an API key, or should we start with a mock provider?
+Next phase: **Phase 3 — Tools** (tool trait, registry, first local tool).
+
+## Resolved Questions
+
+1. Rust level: comfortable enough to continue directly with `async`/traits.
+2. End goal: CLI agent first; a TUI can come later.
+3. First provider: OpenAI-compatible (NVIDIA), with a mock for offline work.
+4. API key: provided through `NVIDIA_API_KEY`; `.env` is development-only.

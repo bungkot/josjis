@@ -57,7 +57,10 @@ mod tests {
             match event.unwrap() {
                 StreamEvent::TextDelta(delta) => text.push_str(&delta),
                 StreamEvent::Finished { .. } => finished = true,
-                StreamEvent::ToolCallDelta { .. } => {}
+                StreamEvent::ReasoningDelta(_)
+                | StreamEvent::Refusal(_)
+                | StreamEvent::ToolCallDelta { .. }
+                | StreamEvent::Usage { .. } => {}
             }
         }
 

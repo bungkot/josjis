@@ -1,5 +1,8 @@
 # Fase 0 — Foundations
 
+> **Status:** catatan belajar historis; fase ini sudah selesai. Struktur proyek
+> kini memakai `src/lib.rs` + `src/main.rs`, dengan orkestrasi di `src/app.rs`.
+>
 > Proyek: `josjis`
 > Jalur belajar: pemula → CLI agent → provider OpenAI-compatible (NVIDIA) → mock provider dulu
 > Cara kerja: kamu menulis kode, saya membimbing dan mereview.

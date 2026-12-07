@@ -1,0 +1,283 @@
+use std::io::{self, Write};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+
+use crate::cli::Cli;
+use crate::config::{Config, ConfigError};
+use crate::domain::conversation::Conversation;
+use crate::domain::message::{ContentBlock, Message};
+use crate::provider::mock::MockProvider;
+use crate::provider::openai::{OpenAiProvider, ProviderOptions};
+use crate::provider::{ChatRequest, Provider, ProviderError, StreamEvent};
+
+const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TIMEOUT_SECS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("no prompt provided; pass a prompt argument (see --help)")]
+    MissingPrompt,
+    #[error("NVIDIA_API_KEY is not set (use --mock for an offline run)")]
+    MissingApiKey,
+    #[error("temperature must be finite and between 0.0 and 2.0, got {0}")]
+    InvalidTemperature(f32),
+    #[error("max tokens must be greater than zero")]
+    InvalidMaxTokens,
+    #[error("timeouts must be greater than zero")]
+    InvalidTimeout,
+    #[error("overall timeout must be at most 86400 seconds, got {0}")]
+    TimeoutTooLarge(u64),
+    #[error("model must not be empty")]
+    EmptyModel,
+    #[error("configuration error: {0}")]
+    Config(#[from] ConfigError),
+    #[error("provider error: {0}")]
+    Provider(#[from] ProviderError),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("provider output exceeded {limit} bytes")]
+    OutputTooLarge { limit: usize },
+    #[error("interrupted")]
+    Interrupted,
+    #[error("request timed out after {seconds}s (set --timeout 0 to disable)")]
+    Timeout { seconds: u64 },
+}
+
+impl AppError {
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::MissingPrompt
+            | Self::Config(_)
+            | Self::InvalidTemperature(_)
+            | Self::InvalidMaxTokens
+            | Self::InvalidTimeout
+            | Self::TimeoutTooLarge(_)
+            | Self::EmptyModel => 2,
+            Self::MissingApiKey => 3,
+            Self::Provider(ProviderError::Http { status, .. })
+                if status.as_u16() == 401 || status.as_u16() == 403 =>
+            {
+                4
+            }
+            Self::Provider(ProviderError::Request(_))
+            | Self::Provider(ProviderError::ClientBuild(_))
+            | Self::Timeout { .. } => 5,
+            Self::Provider(_) => 6,
+            Self::Interrupted => 130,
+            Self::Io(_) | Self::OutputTooLarge { .. } => 1,
+        }
+    }
+}
+
+pub async fn run(cli: Cli) -> Result<(), AppError> {
+    let mut out = io::BufWriter::new(io::stdout());
+    run_with_writer(cli, &mut out).await
+}
+
+pub async fn run_with_writer<W: Write>(cli: Cli, out: &mut W) -> Result<(), AppError> {
+    let config = Config::from_env();
+    run_with_config(cli, config, out).await
+}
+
+/// Run the CLI against an explicit configuration instead of the process
+/// environment. Useful for embedding and tests.
+pub async fn run_with_config<W: Write>(
+    cli: Cli,
+    config: Config,
+    out: &mut W,
+) -> Result<(), AppError> {
+    let model = cli.model.clone().unwrap_or_else(|| config.model.clone());
+    let base_url = cli.base_url.as_deref().unwrap_or(&config.base_url);
+
+    let Some(prompt) = cli.prompt.clone() else {
+        print_summary(&config, base_url, &model, "(empty)", out)?;
+        if !flush(out)? {
+            return Ok(());
+        }
+        return Err(AppError::MissingPrompt);
+    };
+
+    if model.trim().is_empty() {
+        return Err(AppError::EmptyModel);
+    }
+    if let Some(temperature) = cli.temperature
+        && (!temperature.is_finite() || !(0.0..=2.0).contains(&temperature))
+    {
+        return Err(AppError::InvalidTemperature(temperature));
+    }
+    if cli.max_tokens == Some(0) {
+        return Err(AppError::InvalidMaxTokens);
+    }
+    if cli.connect_timeout == 0 || cli.read_timeout == 0 {
+        return Err(AppError::InvalidTimeout);
+    }
+    if cli.timeout > MAX_TIMEOUT_SECS {
+        return Err(AppError::TimeoutTooLarge(cli.timeout));
+    }
+
+    tracing::debug!(model = %model, mock = cli.mock, "starting provider stream");
+
+    let provider: Box<dyn Provider> = if cli.mock {
+        Box::new(MockProvider::new())
+    } else {
+        let base_url = Config::parse_base_url(base_url)?;
+        let api_key = config.api_key.ok_or(AppError::MissingApiKey)?;
+        let options = ProviderOptions::default()
+            .with_timeouts(
+                Duration::from_secs(cli.connect_timeout),
+                Duration::from_secs(cli.read_timeout),
+            )
+            .with_max_retries(cli.max_retries);
+        Box::new(OpenAiProvider::with_options(
+            base_url.as_str(),
+            api_key,
+            options,
+        )?)
+    };
+
+    let mut conversation = Conversation::new();
+    conversation.push(Message::user(prompt));
+
+    let mut request = ChatRequest::new(model.clone(), conversation.clone());
+    if let Some(temperature) = cli.temperature {
+        request = request.with_temperature(temperature);
+    }
+    if let Some(max_tokens) = cli.max_tokens {
+        request = request.with_max_tokens(max_tokens);
+    }
+
+    let deadline =
+        (cli.timeout > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(cli.timeout));
+    let timeout = async move {
+        match deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    tokio::pin!(timeout);
+
+    let mut stream = tokio::select! {
+        _ = &mut ctrl_c => return Err(AppError::Interrupted),
+        _ = &mut timeout => return Err(AppError::Timeout { seconds: cli.timeout }),
+        result = provider.stream(request) => result?,
+    };
+    let mut reply = String::new();
+    let mut interrupted = false;
+
+    loop {
+        tokio::select! {
+            _ = &mut ctrl_c => {
+                interrupted = true;
+                break;
+            }
+            _ = &mut timeout => {
+                let _ = flush(out);
+                return Err(AppError::Timeout { seconds: cli.timeout });
+            }
+            event = stream.next() => {
+                let Some(event) = event else {
+                    break;
+                };
+
+                match event? {
+                    StreamEvent::TextDelta(text) => {
+                        if reply.len().saturating_add(text.len()) > MAX_OUTPUT_BYTES {
+                            return Err(AppError::OutputTooLarge {
+                                limit: MAX_OUTPUT_BYTES,
+                            });
+                        }
+                        if !write_text(out, &text)? || !flush(out)? {
+                            return Ok(());
+                        }
+                        reply.push_str(&text);
+                    }
+                    StreamEvent::ReasoningDelta(text) => {
+                        tracing::debug!(chars = text.len(), "reasoning delta received");
+                    }
+                    StreamEvent::Refusal(text) => {
+                        tracing::warn!(%text, "provider refused the request");
+                    }
+                    StreamEvent::ToolCallDelta { index, name, .. } => {
+                        tracing::debug!(index, ?name, "tool call delta received");
+                    }
+                    StreamEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                        total_tokens,
+                    } => {
+                        tracing::debug!(
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens,
+                            "provider usage"
+                        );
+                    }
+                    StreamEvent::Finished { reason } => {
+                        tracing::debug!(%reason, "provider finished");
+                    }
+                }
+            }
+        }
+    }
+
+    if interrupted {
+        let _ = writeln!(out);
+        let _ = out.flush();
+        return Err(AppError::Interrupted);
+    }
+
+    if !write_text(out, "\n")? {
+        return Ok(());
+    }
+    if !flush(out)? {
+        return Ok(());
+    }
+
+    conversation.push(Message::assistant(vec![ContentBlock::text(reply)]));
+    tracing::debug!(messages = conversation.len(), "conversation updated");
+
+    Ok(())
+}
+
+fn print_summary<W: Write>(
+    config: &Config,
+    base_url: &str,
+    model: &str,
+    prompt: &str,
+    out: &mut W,
+) -> Result<(), AppError> {
+    writeln!(out, "Josjis - minimal CLI agent")?;
+    writeln!(out, "prompt : {prompt}")?;
+    writeln!(out, "model  : {model}")?;
+    writeln!(out, "base   : {base_url}")?;
+    writeln!(
+        out,
+        "api key: {}",
+        if config.api_key.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    )?;
+    Ok(())
+}
+
+fn write_text<W: Write>(out: &mut W, text: &str) -> Result<bool, AppError> {
+    match out.write_all(text.as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn flush<W: Write>(out: &mut W) -> Result<bool, AppError> {
+    match out.flush() {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}

@@ -1,13 +1,9 @@
-# Use Rust base image
-FROM mcr.microsoft.com/devcontainers/rust:1
+# Pin the base image and Rust toolchain so local and CI builds match.
+FROM mcr.microsoft.com/devcontainers/rust:2.1.7-1-bookworm
 
-# Install additional dependencies
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    cmake \
-    libclang-dev \
-    libdbus-1-dev \
-    gnome-keyring \
-    libxcb1-dev \
-    protobuf-compiler \
-    && apt-get clean
+ARG RUST_VERSION=1.100.0
+
+RUN rustup toolchain install "${RUST_VERSION}" \
+        --profile minimal \
+        --component clippy,rustfmt \
+    && rustup default "${RUST_VERSION}"
