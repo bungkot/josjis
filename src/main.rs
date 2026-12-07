@@ -74,7 +74,6 @@ async fn main() -> Result<()> {
                 reply.push_str(&text);
             }
             StreamEvent::ToolCallDelta { index, name, .. } => {
-                // Tool execution arrives in Phase 3; for now just surface it.
                 tracing::debug!(index, ?name, "tool call delta received");
             }
             StreamEvent::Finished { reason } => {

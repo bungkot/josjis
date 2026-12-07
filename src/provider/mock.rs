@@ -1,12 +1,9 @@
-//! Offline provider used for demos and tests.
-
 use async_trait::async_trait;
 use futures_util::stream;
 
 use super::{ChatRequest, Provider, ProviderError, ProviderStream, StreamEvent};
 use crate::domain::message::{Message, Role};
 
-/// Echoes the last user message without touching the network.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MockProvider;
 

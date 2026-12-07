@@ -1,9 +1,3 @@
-//! Provider abstraction and implementations.
-//!
-//! A provider turns a [`ChatRequest`] into a [`ProviderStream`]. The stream is
-//! the only interface the agent loop needs: it hides whether events come from a
-//! mock, an OpenAI-compatible HTTP API, or something else.
-
 pub mod mock;
 pub mod openai;
 pub mod sse;
@@ -15,29 +9,20 @@ use futures_util::Stream;
 
 use crate::domain::conversation::Conversation;
 
-/// Events emitted by a provider while streaming one model turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// A chunk of assistant text.
     TextDelta(String),
-    /// A chunk of a tool call. Deltas sharing the same `index` belong together.
     ToolCallDelta {
         index: usize,
         id: Option<String>,
         name: Option<String>,
         arguments_delta: String,
     },
-    /// The provider reported why generation stopped.
     Finished { reason: String },
 }
 
-/// A boxed, `Send` stream of provider events.
-///
-/// Boxing is what keeps the trait object-safe (`Box<dyn Provider>`). The stream
-/// is lazy, so HTTP backpressure propagates naturally.
 pub type ProviderStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
 
-/// Request for one model turn.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub model: String,
@@ -77,7 +62,6 @@ pub enum ProviderError {
     InvalidEvent(String),
 }
 
-/// Anything that can stream a completion for a conversation.
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError>;

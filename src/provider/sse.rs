@@ -1,16 +1,9 @@
-//! Minimal Server-Sent Events decoder (enough for OpenAI-compatible streams).
-//!
-//! It is incremental: chunk boundaries may fall anywhere, including in the
-//! middle of a `\r\n`, a UTF-8 character, or a multi-line `data:` field.
-
-/// One dispatched SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
     pub event: Option<String>,
     pub data: String,
 }
 
-/// Incremental SSE parser. Feed it raw bytes from the HTTP response.
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     buffer: Vec<u8>,
@@ -23,7 +16,6 @@ impl SseDecoder {
         Self::default()
     }
 
-    /// Consumes a chunk and returns every event completed by it.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
 
@@ -39,7 +31,6 @@ impl SseDecoder {
         events
     }
 
-    /// Flushes a final event that was not terminated by a blank line.
     pub fn finish(&mut self) -> Vec<SseEvent> {
         let mut events = self.feed(b"\n");
         if let Some(event) = self.dispatch() {
@@ -85,10 +76,6 @@ impl SseDecoder {
     }
 }
 
-/// Returns `(line_end, next_offset)` for the first complete line.
-///
-/// A trailing `\r` is held back: it may be the first half of a `\r\n` split
-/// across two chunks.
 fn find_line_end(buffer: &[u8]) -> Option<(usize, usize)> {
     let pos = buffer
         .iter()
@@ -170,7 +157,7 @@ mod tests {
         let mut decoder = SseDecoder::new();
         let text = "data: halo → dunia\n\n";
         let bytes = text.as_bytes();
-        let split = text.find('→').unwrap() + 1; // in the middle of the 3-byte arrow
+        let split = text.find('→').unwrap() + 1;
 
         assert!(decoder.feed(&bytes[..split]).is_empty());
 

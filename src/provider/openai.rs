@@ -1,9 +1,3 @@
-//! OpenAI-compatible provider (used for NVIDIA's `integrate.api.nvidia.com`).
-//!
-//! This module owns the *wire format*: the canonical domain model in
-//! [`crate::domain`] is converted to the OpenAI shape here, and SSE chunks are
-//! converted back into [`StreamEvent`]s.
-
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -31,7 +25,6 @@ impl OpenAiProvider {
     }
 }
 
-/// Accepts either `https://host/v1` or a full `.../chat/completions` URL.
 fn completions_url(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
     if base.ends_with(CHAT_COMPLETIONS_PATH) {
@@ -101,10 +94,6 @@ impl Provider for OpenAiProvider {
         Ok(stream)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Request wire format
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize)]
 struct WireRequest<'a> {
@@ -233,10 +222,6 @@ fn text_message(role: &'static str, content: String) -> WireMessage {
         tool_call_id: None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Streaming response wire format
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 struct WireChunk {
