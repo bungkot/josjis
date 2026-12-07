@@ -1,0 +1,147 @@
+name: Functional
+
+# Hermetic end-to-end checks for streaming behaviour. Each scenario starts a
+# local SSE mock, runs the real binary against it, and asserts stdout/stderr.
+# No NVIDIA API key, secret, or outbound network access is required.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  reasoning-stream:
+    name: reasoning stream separation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Dummy value: the mock server never authenticates and no real key is used.
+      NVIDIA_API_KEY: ci-test-key
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI
+        run: cargo build --locked
+
+      - name: "1/3 reasoning -> stderr, answer -> stdout"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/mock_provider.py 18080 >/tmp/mock1.log 2>&1 &
+          mock_pid=$!
+          trap 'kill "$mock_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS http://127.0.0.1:18080/health >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          curl -fsS http://127.0.0.1:18080/health >/dev/null || { cat /tmp/mock1.log; exit 1; }
+
+          ./target/debug/josjis \
+            --base-url http://127.0.0.1:18080/v1 \
+            --model test-model \
+            --temperature 0.5 \
+            --top-p 0.8 \
+            --top-k 20 \
+            --max-tokens 64 \
+            --frequency-penalty 0.1 \
+            --presence-penalty 0.2 \
+            --seed 7 \
+            --stop END \
+            --show-reasoning \
+            "hello" >/tmp/reasoning.stdout 2>/tmp/reasoning.stderr
+
+          echo "stdout:"; cat /tmp/reasoning.stdout
+          echo "stderr:"; cat /tmp/reasoning.stderr
+
+          test "$(cat /tmp/reasoning.stdout)" = "Hello from mock."
+          grep -q '\[thinking\] Let me think\.' /tmp/reasoning.stderr
+          if grep -q 'Hello from mock' /tmp/reasoning.stderr; then
+            echo "answer leaked into stderr" >&2
+            exit 1
+          fi
+
+      - name: "2/3 --no-reasoning keeps stderr empty"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/mock_provider.py 18081 >/tmp/mock2.log 2>&1 &
+          mock_pid=$!
+          trap 'kill "$mock_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS http://127.0.0.1:18081/health >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          curl -fsS http://127.0.0.1:18081/health >/dev/null || { cat /tmp/mock2.log; exit 1; }
+
+          ./target/debug/josjis \
+            --base-url http://127.0.0.1:18081/v1 \
+            --model test-model \
+            --temperature 0.5 \
+            --top-p 0.8 \
+            --top-k 20 \
+            --max-tokens 64 \
+            --frequency-penalty 0.1 \
+            --presence-penalty 0.2 \
+            --seed 7 \
+            --stop END \
+            --no-reasoning \
+            "hello" >/tmp/no-reasoning.stdout 2>/tmp/no-reasoning.stderr
+
+          echo "stdout:"; cat /tmp/no-reasoning.stdout
+          test "$(cat /tmp/no-reasoning.stdout)" = "Hello from mock."
+          if [ -s /tmp/no-reasoning.stderr ]; then
+            echo "stderr should be empty:" >&2
+            cat /tmp/no-reasoning.stderr >&2
+            exit 1
+          fi
+
+      - name: "3/3 default hides reasoning when stderr is not a TTY"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/mock_provider.py 18082 >/tmp/mock3.log 2>&1 &
+          mock_pid=$!
+          trap 'kill "$mock_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS http://127.0.0.1:18082/health >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          curl -fsS http://127.0.0.1:18082/health >/dev/null || { cat /tmp/mock3.log; exit 1; }
+
+          ./target/debug/josjis \
+            --base-url http://127.0.0.1:18082/v1 \
+            --model test-model \
+            --temperature 0.5 \
+            --top-p 0.8 \
+            --top-k 20 \
+            --max-tokens 64 \
+            --frequency-penalty 0.1 \
+            --presence-penalty 0.2 \
+            --seed 7 \
+            --stop END \
+            "hello" >/tmp/default.stdout 2>/tmp/default.stderr
+
+          echo "stdout:"; cat /tmp/default.stdout
+          test "$(cat /tmp/default.stdout)" = "Hello from mock."
+          if [ -s /tmp/default.stderr ]; then
+            echo "stderr should be empty:" >&2
+            cat /tmp/default.stderr >&2
+            exit 1
+          fi
+
+      - name: Rust regression test
+        run: cargo test --locked --test reasoning_stream -- --nocapture
