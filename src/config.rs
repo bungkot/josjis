@@ -1,4 +1,4 @@
-const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
+const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 const DEFAULT_MODEL: &str = "z-ai/glm-5.3-flash";
 
 pub struct Config {

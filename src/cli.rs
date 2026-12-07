@@ -21,4 +21,8 @@ pub struct Cli {
 
     #[arg(long, short, value_name = "PARAMETER")]
     pub parameter: Option<f32>,
+
+    /// Use the offline mock provider instead of calling NVIDIA.
+    #[arg(long)]
+    pub mock: bool,
 }
