@@ -284,13 +284,7 @@ fn ensure_sse_content_type(response: &reqwest::Response) -> Result<(), ProviderE
 #[async_trait]
 impl Provider for OpenAiProvider {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        let body = WireRequest {
-            model: &request.model,
-            messages: to_wire_messages(&request.conversation)?,
-            stream: true,
-            temperature: request.temperature,
-            max_tokens: request.max_tokens,
-        };
+        let body = wire_request(&request)?;
 
         let response = self.send_with_retry(&body).await?;
         ensure_sse_content_type(&response)?;
@@ -359,6 +353,34 @@ struct WireRequest<'a> {
     temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frequency_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop: Option<&'a [String]>,
+}
+
+fn wire_request(request: &ChatRequest) -> Result<WireRequest<'_>, ProviderError> {
+    Ok(WireRequest {
+        model: &request.model,
+        messages: to_wire_messages(&request.conversation)?,
+        stream: true,
+        temperature: request.temperature,
+        max_tokens: request.max_tokens,
+        top_p: request.top_p,
+        top_k: request.top_k,
+        frequency_penalty: request.frequency_penalty,
+        presence_penalty: request.presence_penalty,
+        seed: request.seed,
+        stop: (!request.stop.is_empty()).then_some(request.stop.as_slice()),
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -809,6 +831,54 @@ mod tests {
                     "function": { "name": "noop", "arguments": "{}" }
                 }]
             }])
+        );
+    }
+
+    #[test]
+    fn serializes_generation_parameters() {
+        let conversation = Conversation::from(vec![Message::user("halo")]);
+        let request = ChatRequest::new("test-model", conversation)
+            .with_temperature(0.5)
+            .with_max_tokens(128)
+            .with_top_p(0.75)
+            .with_top_k(40)
+            .with_frequency_penalty(0.5)
+            .with_presence_penalty(-0.25)
+            .with_seed(42)
+            .with_stop(vec!["STOP".to_owned(), "\n\n".to_owned()]);
+
+        assert_eq!(
+            serde_json::to_value(wire_request(&request).unwrap()).unwrap(),
+            json!({
+                "model": "test-model",
+                "messages": [{ "role": "user", "content": "halo" }],
+                "stream": true,
+                "temperature": 0.5,
+                "max_tokens": 128,
+                "top_p": 0.75,
+                "top_k": 40,
+                "frequency_penalty": 0.5,
+                "presence_penalty": -0.25,
+                "seed": 42,
+                "stop": ["STOP", "\n\n"]
+            })
+        );
+    }
+
+    #[test]
+    fn omits_unset_generation_parameters() {
+        let request = ChatRequest::new(
+            "test-model",
+            Conversation::from(vec![Message::user("halo")]),
+        );
+
+        assert_eq!(
+            serde_json::to_value(wire_request(&request).unwrap()).unwrap(),
+            json!({
+                "model": "test-model",
+                "messages": [{ "role": "user", "content": "halo" }],
+                "stream": true
+            })
         );
     }
 

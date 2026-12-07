@@ -46,6 +46,10 @@ Run `cargo run -- --help` for the full flag list. Notable options:
 
 - `--base-url` — base URL or full `/chat/completions` URL.
 - `--temperature`, `--max-tokens` — sampling controls.
+- `--top-p`, `--top-k`, `--frequency-penalty`, `--presence-penalty` — additional
+  sampling controls passed through to the provider.
+- `--seed` — request reproducible sampling where the model supports it.
+- `--stop` — stop sequence; repeat the flag to provide more than one.
 - `--connect-timeout`, `--read-timeout`, `--max-retries` — transport policy.
 - `--timeout` — overall wall-clock deadline including retries and streaming
   (default 300s, maximum 86400, `0` disables).

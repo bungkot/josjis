@@ -39,6 +39,30 @@ pub struct Cli {
     #[arg(long, value_name = "TOKENS")]
     pub max_tokens: Option<u32>,
 
+    /// Nucleus sampling probability mass, between 0.0 and 1.0.
+    #[arg(long, value_name = "PROBABILITY")]
+    pub top_p: Option<f32>,
+
+    /// Top-k sampling cutoff; values above zero keep the k most likely tokens.
+    #[arg(long, value_name = "K")]
+    pub top_k: Option<u32>,
+
+    /// Frequency penalty, between -2.0 and 2.0.
+    #[arg(long, value_name = "PENALTY", allow_hyphen_values = true)]
+    pub frequency_penalty: Option<f32>,
+
+    /// Presence penalty, between -2.0 and 2.0.
+    #[arg(long, value_name = "PENALTY", allow_hyphen_values = true)]
+    pub presence_penalty: Option<f32>,
+
+    /// Random seed for reproducible sampling where supported.
+    #[arg(long, value_name = "SEED")]
+    pub seed: Option<u64>,
+
+    /// Stop sequence; repeat the flag to provide more than one.
+    #[arg(long, value_name = "TEXT", action = clap::ArgAction::Append)]
+    pub stop: Vec<String>,
+
     /// TCP connect timeout in seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     pub connect_timeout: u64,

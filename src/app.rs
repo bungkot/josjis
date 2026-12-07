@@ -24,6 +24,16 @@ pub enum AppError {
     InvalidTemperature(f32),
     #[error("max tokens must be greater than zero")]
     InvalidMaxTokens,
+    #[error("top-p must be finite and between 0.0 and 1.0, got {0}")]
+    InvalidTopP(f32),
+    #[error("top-k must be greater than zero")]
+    InvalidTopK,
+    #[error("frequency penalty must be finite and between -2.0 and 2.0, got {0}")]
+    InvalidFrequencyPenalty(f32),
+    #[error("presence penalty must be finite and between -2.0 and 2.0, got {0}")]
+    InvalidPresencePenalty(f32),
+    #[error("stop sequences must not be empty")]
+    InvalidStop,
     #[error("timeouts must be greater than zero")]
     InvalidTimeout,
     #[error("overall timeout must be at most 86400 seconds, got {0}")]
@@ -52,6 +62,11 @@ impl AppError {
             | Self::Config(_)
             | Self::InvalidTemperature(_)
             | Self::InvalidMaxTokens
+            | Self::InvalidTopP(_)
+            | Self::InvalidTopK
+            | Self::InvalidFrequencyPenalty(_)
+            | Self::InvalidPresencePenalty(_)
+            | Self::InvalidStop
             | Self::InvalidTimeout
             | Self::TimeoutTooLarge(_)
             | Self::EmptyModel => 2,
@@ -110,6 +125,27 @@ pub async fn run_with_config<W: Write>(
     if cli.max_tokens == Some(0) {
         return Err(AppError::InvalidMaxTokens);
     }
+    if let Some(top_p) = cli.top_p
+        && (!top_p.is_finite() || !(0.0..=1.0).contains(&top_p))
+    {
+        return Err(AppError::InvalidTopP(top_p));
+    }
+    if cli.top_k == Some(0) {
+        return Err(AppError::InvalidTopK);
+    }
+    if let Some(penalty) = cli.frequency_penalty
+        && (!penalty.is_finite() || !(-2.0..=2.0).contains(&penalty))
+    {
+        return Err(AppError::InvalidFrequencyPenalty(penalty));
+    }
+    if let Some(penalty) = cli.presence_penalty
+        && (!penalty.is_finite() || !(-2.0..=2.0).contains(&penalty))
+    {
+        return Err(AppError::InvalidPresencePenalty(penalty));
+    }
+    if cli.stop.iter().any(String::is_empty) {
+        return Err(AppError::InvalidStop);
+    }
     if cli.connect_timeout == 0 || cli.read_timeout == 0 {
         return Err(AppError::InvalidTimeout);
     }
@@ -146,6 +182,24 @@ pub async fn run_with_config<W: Write>(
     }
     if let Some(max_tokens) = cli.max_tokens {
         request = request.with_max_tokens(max_tokens);
+    }
+    if let Some(top_p) = cli.top_p {
+        request = request.with_top_p(top_p);
+    }
+    if let Some(top_k) = cli.top_k {
+        request = request.with_top_k(top_k);
+    }
+    if let Some(frequency_penalty) = cli.frequency_penalty {
+        request = request.with_frequency_penalty(frequency_penalty);
+    }
+    if let Some(presence_penalty) = cli.presence_penalty {
+        request = request.with_presence_penalty(presence_penalty);
+    }
+    if let Some(seed) = cli.seed {
+        request = request.with_seed(seed);
+    }
+    if !cli.stop.is_empty() {
+        request = request.with_stop(cli.stop.clone());
     }
 
     let deadline =

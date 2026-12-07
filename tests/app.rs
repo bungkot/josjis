@@ -111,6 +111,32 @@ async fn rejects_an_excessive_overall_timeout() {
     assert_eq!(error.exit_code(), 2);
 }
 
+#[tokio::test]
+async fn rejects_invalid_generation_parameters() {
+    let cases = [
+        vec!["--top-p", "1.1"],
+        vec!["--top-k", "0"],
+        vec!["--frequency-penalty", "2.5"],
+        vec!["--presence-penalty", "-2.5"],
+        vec!["--stop", ""],
+    ];
+
+    for args in cases {
+        let mut argv = vec!["josjis", "--mock"];
+        argv.extend(args.iter().copied());
+        argv.push("halo");
+
+        let cli = Cli::try_parse_from(argv).unwrap();
+        let mut output = Vec::new();
+
+        let error = app::run_with_config(cli, test_config(), &mut output)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.exit_code(), 2, "args: {args:?}");
+    }
+}
+
 struct BrokenPipe;
 
 impl Write for BrokenPipe {
